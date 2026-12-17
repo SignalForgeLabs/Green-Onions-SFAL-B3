@@ -149,7 +149,7 @@ jobs:
                    --install-location / \
                    pkg-work/components/uninstaller.pkg
 
-          sed -E "s/version=\"[0-9.]+\"/version=\"${VERSION}\"/g" Installers/macOS/distribution.xml > pkg-work/distribution.xml
+          sed -E "/<pkg-ref /s/version=\"[0-9.]+\"/version=\"${VERSION}\"/g" Installers/macOS/distribution.xml > pkg-work/distribution.xml
 
           productbuild --distribution pkg-work/distribution.xml \
                        --package-path pkg-work/components \
