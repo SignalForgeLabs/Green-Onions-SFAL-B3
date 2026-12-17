@@ -90,8 +90,15 @@ public:
         drumAccel147_ = 1.0f - std::exp(-1.0f / static_cast<float>(3.40 * sr_));
         drumDecel147_ = 1.0f - std::exp(-1.0f / static_cast<float>(4.50 * sr_));
 
+        // Anti-click smoothing for bypass toggle (~10ms), continuous mic/balance controls (~12ms), & cab voicing (~8ms)
+        bypassSmoothCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.010 * sr_));
+        paramSmoothCoeff_  = 1.0f - std::exp(-1.0f / static_cast<float>(0.012 * sr_));
+        coeffSmoothAlpha_  = 1.0f - std::exp(-1.0f / static_cast<float>(0.008 * sr_));
+
         cachedModel_ = -1;
         updateCabinetVoicing(0);
+        hornVoiceCoeffs_ = targetHornVoiceCoeffs_;
+        drumVoiceCoeffs_ = targetDrumVoiceCoeffs_;
 
         reset();
     }
@@ -112,6 +119,14 @@ public:
         hornBeamLpL_ = 0.0f;
         hornBeamLpR_ = 0.0f;
 
+        enabledSmooth_     = 1.0f;
+        micSpreadSmooth_   = 0.72f;
+        micDistanceSmooth_ = 0.35f;
+        hornBalanceSmooth_ = 0.50f;
+        ampGainSmooth_     = 1.05f;
+        ampNormSmooth_     = 1.02f;
+        paramsInitialized_ = false;
+
         hornSpeedHz_ = kHornChoraleHz;
         drumSpeedHz_ = kDrumChoraleHz;
         hornAngle_   = 0.0;
@@ -125,14 +140,47 @@ public:
 
     StereoSample processSample(float monoIn, const Parameters& params) noexcept
     {
-        if (!params.enabled)
+        if (hornDelayBuf_.empty() || drumDelayBuf_.empty() || reflBufL_.empty() || reflBufR_.empty())
             return { monoIn, monoIn };
 
-        const int cabModel = (params.cabinetModel == 1) ? 1 : 0;
+        const int   cabModel   = (params.cabinetModel == 1) ? 1 : 0;
+        const bool  is147      = (cabModel == 1);
+        const float targetEn   = params.enabled ? 1.0f : 0.0f;
+        const float targetSpr  = (params.micSpread   < 0.0f) ? 0.0f : (params.micSpread   > 1.0f ? 1.0f : params.micSpread);
+        const float targetDist = (params.micDistance < 0.0f) ? 0.0f : (params.micDistance > 1.0f ? 1.0f : params.micDistance);
+        const float targetBal  = (params.hornBalance < 0.0f) ? 0.0f : (params.hornBalance > 1.0f ? 1.0f : params.hornBalance);
+        const float targetAmpG = is147 ? 1.42f : 1.05f;
+        const float targetAmpN = is147 ? 1.18f : 1.02f;
+
         if (cabModel != cachedModel_)
             updateCabinetVoicing(cabModel);
 
-        const bool is147 = (cabModel == 1);
+        if (!paramsInitialized_)
+        {
+            enabledSmooth_     = targetEn;
+            micSpreadSmooth_   = targetSpr;
+            micDistanceSmooth_ = targetDist;
+            hornBalanceSmooth_ = targetBal;
+            ampGainSmooth_     = targetAmpG;
+            ampNormSmooth_     = targetAmpN;
+            hornVoiceCoeffs_   = targetHornVoiceCoeffs_;
+            drumVoiceCoeffs_   = targetDrumVoiceCoeffs_;
+            paramsInitialized_ = true;
+        }
+        else
+        {
+            enabledSmooth_     += (targetEn   - enabledSmooth_)     * bypassSmoothCoeff_;
+            micSpreadSmooth_   += (targetSpr  - micSpreadSmooth_)   * paramSmoothCoeff_;
+            micDistanceSmooth_ += (targetDist - micDistanceSmooth_) * paramSmoothCoeff_;
+            hornBalanceSmooth_ += (targetBal  - hornBalanceSmooth_) * paramSmoothCoeff_;
+            ampGainSmooth_     += (targetAmpG - ampGainSmooth_)     * paramSmoothCoeff_;
+            ampNormSmooth_     += (targetAmpN - ampNormSmooth_)     * paramSmoothCoeff_;
+            lerpCoeffs(hornVoiceCoeffs_, targetHornVoiceCoeffs_, coeffSmoothAlpha_);
+            lerpCoeffs(drumVoiceCoeffs_, targetDrumVoiceCoeffs_, coeffSmoothAlpha_);
+        }
+
+        if (!params.enabled && enabledSmooth_ <= 1e-5f)
+            return { monoIn, monoIn };
 
         // 1. Update dual-rotor inertia physics (147 ramps faster & spins slightly faster in Tremolo)
         float targetHornHz = kHornChoraleHz;
@@ -166,8 +214,7 @@ public:
         if (drumAngle_ >= kTwoPi) drumAngle_ -= kTwoPi;
 
         // 2. 6550 Tube Power Amp Stage (147 runs hotter with earlier grit than 122)
-        const float ampGain  = is147 ? 1.42f : 1.05f;
-        const float drivenIn = std::tanh(monoIn * ampGain) / (is147 ? 1.18f : 1.02f);
+        const float drivenIn = std::tanh(monoIn * ampGainSmooth_) / ampNormSmooth_;
 
         // 3. 4th-Order Linkwitz-Riley Crossover at 800 Hz + 122/147 Cabinet Horn & Woofer Voicing
         float low  = processBiquad(drivenIn, lpCoeffs_, lp1_);
@@ -184,7 +231,7 @@ public:
 
         // 3. Virtual Stereo Microphone Geometry
         // micSpread [0..1] -> half-angle from 0.25 rad (~28 deg total) to pi/2 (180 deg total)
-        const double micHalfAngle = 0.25 + static_cast<double>(params.micSpread) * (0.5 * std::numbers::pi - 0.25);
+        const double micHalfAngle = 0.25 + static_cast<double>(micSpreadSmooth_) * (0.5 * std::numbers::pi - 0.25);
         const double hAngleL = hornAngle_ - micHalfAngle;
         const double hAngleR = hornAngle_ + micHalfAngle;
         const double dAngleL = drumAngle_ - micHalfAngle * 0.85;
@@ -196,7 +243,7 @@ public:
         const float cosDR = static_cast<float>(std::cos(dAngleR));
 
         // Distance factor: closer mics = deeper AM & Doppler; farther mics = smoother + more cabinet reflection
-        const float dist = (params.micDistance < 0.0f) ? 0.0f : (params.micDistance > 1.0f ? 1.0f : params.micDistance);
+        const float dist      = micDistanceSmooth_;
         const float proximity = 1.0f - 0.45f * dist;
 
         // 4. Horn Doppler Shift (physical radius ~0.19m / 343 m/s = ~0.55 ms peak excursion)
@@ -239,7 +286,7 @@ public:
         delayWritePos_ = (delayWritePos_ + 1) & delayMask_;
 
         // 6. Horn / Drum Balance
-        const float bal = (params.hornBalance < 0.0f) ? 0.0f : (params.hornBalance > 1.0f ? 1.0f : params.hornBalance);
+        const float bal      = hornBalanceSmooth_;
         const float drumGain = 1.30f * (1.0f - 0.55f * bal);
         const float hornGain = 0.72f + 0.95f * bal;
 
@@ -264,7 +311,10 @@ public:
         telemetryHornRpm_.store(hornSpeedHz_ * 60.0f, std::memory_order_relaxed);
         telemetryDrumRpm_.store(drumSpeedHz_ * 60.0f, std::memory_order_relaxed);
 
-        return { outL, outR };
+        // Click-free bypass crossfade between dry mono and stereo Leslie cabinet
+        const float wet = enabledSmooth_;
+        const float dry = 1.0f - wet;
+        return { monoIn * dry + outL * wet, monoIn * dry + outR * wet };
     }
 
     // Live telemetry for the UI RotorMeter
@@ -296,14 +346,23 @@ private:
         cachedModel_ = model;
         if (model == 1) // Leslie 147: Punchy 2.8 kHz horn bite + tight 95 Hz bass thump
         {
-            hornVoiceCoeffs_ = makePeakCoeffs(2800.0, 1.1, +2.6);
-            drumVoiceCoeffs_ = makePeakCoeffs(95.0,   1.2, +2.2);
+            targetHornVoiceCoeffs_ = makePeakCoeffs(2800.0, 1.1, +2.6);
+            targetDrumVoiceCoeffs_ = makePeakCoeffs(95.0,   1.2, +2.2);
         }
         else // Leslie 122: Warm studio horn smoothness (-1.5 dB @ 4.5 kHz) + 160 Hz wooden cabinet resonance
         {
-            hornVoiceCoeffs_ = makeHighShelfCoeffs(4500.0, 0.707, -1.5);
-            drumVoiceCoeffs_ = makePeakCoeffs(160.0,       0.9,   +1.8);
+            targetHornVoiceCoeffs_ = makeHighShelfCoeffs(4500.0, 0.707, -1.5);
+            targetDrumVoiceCoeffs_ = makePeakCoeffs(160.0,       0.9,   +1.8);
         }
+    }
+
+    static void lerpCoeffs(BiquadCoeffs& cur, const BiquadCoeffs& target, float alpha) noexcept
+    {
+        cur.b0 += (target.b0 - cur.b0) * alpha;
+        cur.b1 += (target.b1 - cur.b1) * alpha;
+        cur.b2 += (target.b2 - cur.b2) * alpha;
+        cur.a1 += (target.a1 - cur.a1) * alpha;
+        cur.a2 += (target.a2 - cur.a2) * alpha;
     }
 
     BiquadCoeffs makePeakCoeffs(double fc, double q, double gainDb) const noexcept
@@ -373,7 +432,9 @@ private:
 
     float readDelayLinear(const std::vector<float>& buf, float delaySamples) const noexcept
     {
-        const float readPos = static_cast<float>(delayWritePos_) - delaySamples;
+        const float maxDelay = static_cast<float>(delaySize_ - 2);
+        const float clamped  = (delaySamples < 1.0f) ? 1.0f : (delaySamples > maxDelay ? maxDelay : delaySamples);
+        const float readPos  = static_cast<float>(delayWritePos_) - clamped;
         int i0 = static_cast<int>(std::floor(readPos));
         const float frac = readPos - static_cast<float>(i0);
         i0 &= delayMask_;
@@ -384,8 +445,20 @@ private:
     double sr_ = 44100.0;
 
     BiquadCoeffs lpCoeffs_ {}, hpCoeffs_ {}, hornVoiceCoeffs_ {}, drumVoiceCoeffs_ {};
+    BiquadCoeffs targetHornVoiceCoeffs_ {}, targetDrumVoiceCoeffs_ {};
     BiquadState  lp1_ {}, lp2_ {}, hp1_ {}, hp2_ {}, hornVoiceState_ {}, drumVoiceState_ {};
     int          cachedModel_ = -1;
+
+    float bypassSmoothCoeff_ = 0.002f;
+    float paramSmoothCoeff_  = 0.002f;
+    float coeffSmoothAlpha_  = 0.003f;
+    float enabledSmooth_     = 1.0f;
+    float micSpreadSmooth_   = 0.72f;
+    float micDistanceSmooth_ = 0.35f;
+    float hornBalanceSmooth_ = 0.50f;
+    float ampGainSmooth_     = 1.05f;
+    float ampNormSmooth_     = 1.02f;
+    bool  paramsInitialized_ = false;
 
     std::vector<float> hornDelayBuf_;
     std::vector<float> drumDelayBuf_;

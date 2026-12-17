@@ -12,7 +12,13 @@ rm -f  "${HOME}/.local/share/applications/green-onions.desktop"
 rm -f  "${HOME}/.local/share/applications/green-onions-uninstall.desktop"
 rm -f  "${HOME}/Desktop/Green Onions.desktop"
 rm -f  "${HOME}/.local/bin/green-onions-uninstall"
+rm -f  "${HOME}/.local/share/icons/hicolor/512x512/apps/green_onions.png"
+rm -f  "${HOME}/.local/share/icons/hicolor/128x128/apps/green_onions.png"
+rm -f  "${HOME}/.local/share/icons/hicolor/scalable/apps/green_onions.svg"
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
 fi

@@ -1,14 +1,18 @@
 # Build outputs & fetched dependencies
 build/
 cmake-build-*/
+Dist/
 out/
 dist-installer/
 deb-work/
 tar-work/
 pkg-work/
+*.log
 
-# IDE & OS files
+# IDE, OS & editor files
 .vscode/
+.vscode/pro-deployer.json
+.vscode/sftp.json
 .idea/
 .DS_Store
 Thumbs.db
@@ -16,3 +20,16 @@ Thumbs.db
 *.swo
 *~
 compile_commands.json
+
+# Deployment configs, keys & secrets
+*.key
+*.pem
+*.sfalic
+*secret*
+*private*
+
+# Always track exported launch icons for cross-platform CI builds
+!assets/icons/exported/
+!assets/icons/exported/**
+!Assets/Icons/Exported/
+!Assets/Icons/Exported/**

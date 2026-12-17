@@ -15,15 +15,19 @@ public:
     void prepare(double sampleRate) noexcept
     {
         fs_ = (sampleRate > 1000.0) ? sampleRate : 44100.0;
+        // ~8 ms smooth coefficient interpolation prevents clicks on mic type switches or rapid stage drags
+        smoothCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.008 * fs_));
         reset();
         forceUpdate_ = true;
     }
 
     void reset() noexcept
     {
-        proxState_ = {};
-        presState_ = {};
-        airState_  = {};
+        proxState_   = {};
+        presState_   = {};
+        airState_    = {};
+        initialized_ = false;
+        forceUpdate_ = true;
     }
 
     // micType: 0 = Neumann U47, 1 = AKG C414, 2 = Royer R-121, 3 = Shure SM57
@@ -33,12 +37,31 @@ public:
         const int clampedType = (micType < 0) ? 0 : (micType > 3 ? 3 : micType);
         const float clampedDist = (radialDistNorm < 0.0f) ? 0.0f : (radialDistNorm > 1.0f ? 1.0f : radialDistNorm);
 
-        if (forceUpdate_ || clampedType != cachedType_ || std::abs(clampedDist - cachedDist_) > 0.005f)
+        if (!initialized_)
         {
-            cachedType_  = clampedType;
-            cachedDist_  = clampedDist;
+            distSmooth_ = clampedDist;
+            cachedType_ = clampedType;
+            cachedDist_ = clampedDist;
             forceUpdate_ = false;
-            updateCoefficients();
+            updateTargetCoefficients();
+            proxCoeffs_ = targetProxCoeffs_;
+            presCoeffs_ = targetPresCoeffs_;
+            airCoeffs_  = targetAirCoeffs_;
+            initialized_ = true;
+        }
+        else
+        {
+            distSmooth_ += (clampedDist - distSmooth_) * smoothCoeff_;
+            if (forceUpdate_ || clampedType != cachedType_ || std::abs(distSmooth_ - cachedDist_) > 0.002f)
+            {
+                cachedType_  = clampedType;
+                cachedDist_  = distSmooth_;
+                forceUpdate_ = false;
+                updateTargetCoefficients();
+            }
+            lerpCoeffs(proxCoeffs_, targetProxCoeffs_, smoothCoeff_);
+            lerpCoeffs(presCoeffs_, targetPresCoeffs_, smoothCoeff_);
+            lerpCoeffs(airCoeffs_,  targetAirCoeffs_,  smoothCoeff_);
         }
 
         float sig = processBiquad(input, proxCoeffs_, proxState_);
@@ -143,7 +166,16 @@ private:
         return c;
     }
 
-    void updateCoefficients() noexcept
+    static void lerpCoeffs(BiquadCoeffs& cur, const BiquadCoeffs& target, float alpha) noexcept
+    {
+        cur.b0 += (target.b0 - cur.b0) * alpha;
+        cur.b1 += (target.b1 - cur.b1) * alpha;
+        cur.b2 += (target.b2 - cur.b2) * alpha;
+        cur.a1 += (target.a1 - cur.a1) * alpha;
+        cur.a2 += (target.a2 - cur.a2) * alpha;
+    }
+
+    void updateTargetCoefficients() noexcept
     {
         const auto& spec = kMicCurves[static_cast<size_t>(cachedType_)];
 
@@ -151,17 +183,21 @@ private:
         const float closeness = 1.0f - cachedDist_;
         const float proxDb    = spec.maxProxBoostDb * (closeness * closeness);
 
-        proxCoeffs_ = makeLowShelf(fs_,   spec.proxFreq, 0.707f,    proxDb);
-        presCoeffs_ = makePeakFilter(fs_, spec.presFreq, spec.presQ, spec.presGainDb);
-        airCoeffs_  = makeHighShelf(fs_,  spec.airFreq,  0.707f,    spec.airGainDb);
+        targetProxCoeffs_ = makeLowShelf(fs_,   spec.proxFreq, 0.707f,    proxDb);
+        targetPresCoeffs_ = makePeakFilter(fs_, spec.presFreq, spec.presQ, spec.presGainDb);
+        targetAirCoeffs_  = makeHighShelf(fs_,  spec.airFreq,  0.707f,    spec.airGainDb);
     }
 
-    double fs_         = 44100.0;
-    int    cachedType_ = -1;
-    float  cachedDist_ = -1.0f;
+    double fs_          = 44100.0;
+    int    cachedType_  = -1;
+    float  cachedDist_  = -1.0f;
+    float  distSmooth_  = 0.5f;
+    float  smoothCoeff_ = 0.003f;
+    bool   initialized_ = false;
     bool   forceUpdate_ = true;
 
     BiquadCoeffs proxCoeffs_ {}, presCoeffs_ {}, airCoeffs_ {};
+    BiquadCoeffs targetProxCoeffs_ {}, targetPresCoeffs_ {}, targetAirCoeffs_ {};
     BiquadState  proxState_  {}, presState_  {}, airState_  {};
 };
 

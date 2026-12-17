@@ -28,8 +28,8 @@
         <pkg-ref id="com.signalforgeaudio.greenonions.uninstaller"/>
     </choice>
 
-    <pkg-ref id="com.signalforgeaudio.greenonions.standalone" version="1.0.0">standalone.pkg</pkg-ref>
-    <pkg-ref id="com.signalforgeaudio.greenonions.vst3" version="1.0.0">vst3.pkg</pkg-ref>
-    <pkg-ref id="com.signalforgeaudio.greenonions.au" version="1.0.0">au.pkg</pkg-ref>
-    <pkg-ref id="com.signalforgeaudio.greenonions.uninstaller" version="1.0.0">uninstaller.pkg</pkg-ref>
+    <pkg-ref id="com.signalforgeaudio.greenonions.standalone" version="2.0.0">standalone.pkg</pkg-ref>
+    <pkg-ref id="com.signalforgeaudio.greenonions.vst3" version="2.0.0">vst3.pkg</pkg-ref>
+    <pkg-ref id="com.signalforgeaudio.greenonions.au" version="2.0.0">au.pkg</pkg-ref>
+    <pkg-ref id="com.signalforgeaudio.greenonions.uninstaller" version="2.0.0">uninstaller.pkg</pkg-ref>
 </installer-gui-script>

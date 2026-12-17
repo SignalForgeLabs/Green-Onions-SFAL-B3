@@ -43,8 +43,9 @@ public:
     {
         sr_ = (sampleRate > 1000.0) ? sampleRate : 44100.0;
         // ~0.35 ms contact rise/fall time constant
-        contactCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.00035 * sr_));
-        pedalCoeff_   = 1.0f - std::exp(-1.0f / static_cast<float>(0.0025 * sr_));
+        contactCoeff_    = 1.0f - std::exp(-1.0f / static_cast<float>(0.00035 * sr_));
+        pedalCoeff_      = 1.0f - std::exp(-1.0f / static_cast<float>(0.0025 * sr_));
+        clickSmoothCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.008 * sr_));
 
         // 2nd-order SVF bandpass at ~2.85 kHz, Q = 1.35 for organic key-click coloration
         const double fc = 2850.0;
@@ -68,6 +69,8 @@ public:
         pedalHeldCount_ = 0;
         bpIc1_ = 0.0f;
         bpIc2_ = 0.0f;
+        clickAmtSmooth_  = 0.55f;
+        clickInitialized_ = false;
     }
 
     // Returns true if this note-on transitioned upper manual from 0 -> 1 held keys (for single-trigger percussion)
@@ -220,6 +223,17 @@ public:
             p.active = p.isDown || (p.level > 0.0f) || (p.delayLeft > 0);
         }
 
+        // Smooth key-click amount (~8 ms) and gently soft-limit dense multi-key chords
+        if (!clickInitialized_)
+        {
+            clickAmtSmooth_   = keyClickAmount;
+            clickInitialized_ = true;
+        }
+        else
+        {
+            clickAmtSmooth_ += (keyClickAmount - clickAmtSmooth_) * clickSmoothCoeff_;
+        }
+
         // Bandpass filter (~2.85 kHz) for organic key click transient
         const float v3 = rawClick - bpIc2_;
         const float v1 = bpA1_ * bpIc1_ + bpA2_ * v3;
@@ -227,9 +241,9 @@ public:
         bpIc1_ = 2.0f * v1 - bpIc1_;
         bpIc2_ = 2.0f * v2 - bpIc2_;
 
-        // Blend bandpass body + tiny uncolored transient edge
-        const float clickOut = (v1 * 1.15f + rawClick * 0.12f) * keyClickAmount;
-        return clickOut;
+        // Blend bandpass body + tiny uncolored transient edge, soft-clamped for 32-note chords
+        const float rawOut = (v1 * 1.15f + rawClick * 0.12f) * clickAmtSmooth_;
+        return 0.45f * std::tanh(rawOut * 2.2222f);
     }
 
     const std::array<ManualKey, kNumManualKeys>& getUpperKeys() const noexcept { return upperKeys_; }
@@ -289,8 +303,11 @@ private:
     }
 
     double sr_ = 44100.0;
-    float contactCoeff_ = 0.1f;
-    float pedalCoeff_   = 0.02f;
+    float contactCoeff_     = 0.1f;
+    float pedalCoeff_       = 0.02f;
+    float clickSmoothCoeff_ = 0.003f;
+    float clickAmtSmooth_   = 0.55f;
+    bool  clickInitialized_ = false;
 
     // Key-click bandpass SVF state
     float bpG_   = 0.0f;

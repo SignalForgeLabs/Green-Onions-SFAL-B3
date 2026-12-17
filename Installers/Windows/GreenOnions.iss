@@ -2,7 +2,7 @@
 ; Installs Standalone (.exe), VST3 (.vst3), Start Menu shortcuts, and clean Uninstaller.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 
 #define AppName "Green Onions"
@@ -27,8 +27,9 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\..\dist-installer
 OutputBaseFilename=Green-Onions-{#AppVersion}-Setup-Windows-x64
+SetupIconFile=..\..\assets\icons\exported\ico\green_onions.ico
 UninstallDisplayName={#AppName} ({#AppPublisher})
-UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayIcon={app}\green_onions.ico
 PrivilegesRequired=admin
 
 [Types]
@@ -49,13 +50,14 @@ Source: "..\..\build\GreenOnions_artefacts\Release\Standalone\Green Onions.exe";
 ; VST3 Bundle -> C:\Program Files\Common Files\VST3\Green Onions.vst3
 Source: "..\..\build\GreenOnions_artefacts\Release\VST3\Green Onions.vst3\*"; DestDir: "{commoncf64}\VST3\Green Onions.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Overview documentation
+; Overview documentation & application icon
 Source: "..\..\GREEN_ONIONS_OVERVIEW.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\icons\exported\ico\green_onions.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Components: standalone
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\green_onions.ico"; Comment: "Tonewheel Organ Synthesizer"; Components: standalone
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; Components: standalone
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\green_onions.ico"; Comment: "Tonewheel Organ Synthesizer"; Tasks: desktopicon; Components: standalone
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{commoncf64}\VST3\Green Onions.vst3"

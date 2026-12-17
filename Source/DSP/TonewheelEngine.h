@@ -70,6 +70,8 @@ public:
 
         // Smooth ~25ms calibration crossfade for click-free live console hot-swapping
         calSmoothCoeff_    = 1.0f - std::exp(-1.0f / static_cast<float>(0.025 * sr_));
+        // Smooth ~8ms anti-click smoothing for drawbars, V/C routing switches, percussion dip, & leakage
+        paramSmoothCoeff_  = 1.0f - std::exp(-1.0f / static_cast<float>(0.008 * sr_));
         idleAttackStep_    = 1.0f / static_cast<float>(0.0004 * sr_); // 0.4ms wake-up
         idleReleaseStep_   = 1.0f / static_cast<float>(0.4000 * sr_); // 400ms smooth fade-out
         idleHoldSamples_   = static_cast<int>(1.2 * sr_);             // 1.2s natural phrasing hold
@@ -79,14 +81,16 @@ public:
         activeModelIndex_  = 1;
         targetCalibration_ = buildWheelCalibrationTable(activeModelIndex_);
         wheelCalibration_  = targetCalibration_;
+        paramsInitialized_ = false;
     }
 
     void reset() noexcept
     {
         keyMatrix_.reset();
         percussion_.reset();
-        idleGateGain_    = 0.0f;
-        idleHoldCounter_ = 0;
+        idleGateGain_      = 0.0f;
+        idleHoldCounter_   = 0;
+        paramsInitialized_ = false;
     }
 
     void noteOnUpper(int midiNote, float velocity) noexcept
@@ -187,9 +191,15 @@ public:
             }
         }
 
-        // 2. Apply Crosstalk / Leakage matrix (scaled by console wiring-harness profile)
+        // 2. Apply Crosstalk / Leakage matrix (scaled by console wiring-harness profile, smoothed)
+        const float targetLeak = params.leakage * organProf.crosstalkScale;
+        if (!paramsInitialized_)
+            leakageSmooth_ = targetLeak;
+        else
+            leakageSmooth_ += (targetLeak - leakageSmooth_) * paramSmoothCoeff_;
+
         std::array<float, kNumTonewheels> wheels {};
-        const float leak = params.leakage * organProf.crosstalkScale;
+        const float leak = leakageSmooth_;
         if (leak > 1e-4f)
         {
             const float bleedA = leak * 0.022f; // Bin partner (4 octaves away)
@@ -210,24 +220,59 @@ public:
         // 3. Advance 9-contact key matrix & collect organic key click (scaled by console click character)
         const float clickSample = keyMatrix_.processContacts(params.keyClick * organProf.clickScale);
 
-        // 4. Convert drawbar settings to gains (with authentic B-3 percussion interactions)
-        std::array<float, kNumDrawbars> upperGains {};
-        std::array<float, kNumDrawbars> lowerGains {};
-        for (int db = 0; db < kNumDrawbars; ++db)
+        // 4. Convert drawbar settings to smoothed gains (with authentic B-3 percussion interactions)
+        const bool stealFirstFoot = PercussionEngine::stealsFirstFootDrawbar(params.percussion);
+        const float targetUpperAtten = PercussionEngine::upperDrawbarAttenuation(params.percussion);
+        const float targetPed16 = drawbarValueToGain(params.pedalDrawbars[0]);
+        const float targetPed8  = drawbarValueToGain(params.pedalDrawbars[1]);
+        const float targetUpperVib = params.upperVibratoOn ? 1.0f : 0.0f;
+        const float targetLowerVib = params.lowerVibratoOn ? 1.0f : 0.0f;
+
+        if (!paramsInitialized_)
         {
-            upperGains[static_cast<size_t>(db)] = drawbarValueToGain(params.upperDrawbars[static_cast<size_t>(db)]);
-            lowerGains[static_cast<size_t>(db)] = drawbarValueToGain(params.lowerDrawbars[static_cast<size_t>(db)]);
+            for (int db = 0; db < kNumDrawbars; ++db)
+            {
+                const size_t d = static_cast<size_t>(db);
+                float ug = drawbarValueToGain(params.upperDrawbars[d]);
+                if (db == 8 && stealFirstFoot) ug = 0.0f;
+                upperGainsSmooth_[d] = ug;
+                lowerGainsSmooth_[d] = drawbarValueToGain(params.lowerDrawbars[d]);
+            }
+            pedalGainsSmooth_[0] = targetPed16;
+            pedalGainsSmooth_[1] = targetPed8;
+            upperPercAttenSmooth_ = targetUpperAtten;
+            upperVibMixSmooth_    = targetUpperVib;
+            lowerVibMixSmooth_    = targetLowerVib;
+            percThirdMixSmooth_   = params.percussion.thirdHarmonic ? 1.0f : 0.0f;
+            paramsInitialized_    = true;
+        }
+        else
+        {
+            for (int db = 0; db < kNumDrawbars; ++db)
+            {
+                const size_t d = static_cast<size_t>(db);
+                float ug = drawbarValueToGain(params.upperDrawbars[d]);
+                if (db == 8 && stealFirstFoot) ug = 0.0f;
+                upperGainsSmooth_[d] += (ug - upperGainsSmooth_[d]) * paramSmoothCoeff_;
+                const float lg = drawbarValueToGain(params.lowerDrawbars[d]);
+                lowerGainsSmooth_[d] += (lg - lowerGainsSmooth_[d]) * paramSmoothCoeff_;
+            }
+            pedalGainsSmooth_[0]  += (targetPed16 - pedalGainsSmooth_[0]) * paramSmoothCoeff_;
+            pedalGainsSmooth_[1]  += (targetPed8  - pedalGainsSmooth_[1]) * paramSmoothCoeff_;
+            upperPercAttenSmooth_ += (targetUpperAtten - upperPercAttenSmooth_) * paramSmoothCoeff_;
+            upperVibMixSmooth_    += (targetUpperVib   - upperVibMixSmooth_)    * paramSmoothCoeff_;
+            lowerVibMixSmooth_    += (targetLowerVib   - lowerVibMixSmooth_)    * paramSmoothCoeff_;
         }
 
-        // Authentic B-3: Percussion steals the Upper 1' drawbar (index 8)
-        if (PercussionEngine::stealsFirstFootDrawbar(params.percussion))
-            upperGains[8] = 0.0f;
-
-        const float upperPercAtten = PercussionEngine::upperDrawbarAttenuation(params.percussion);
+        const auto& upperGains     = upperGainsSmooth_;
+        const auto& lowerGains     = lowerGainsSmooth_;
+        const float upperPercAtten = upperPercAttenSmooth_;
         const float percEnv        = percussion_.processSample(params.percussion);
-        const int   percTapIdx     = params.percussion.thirdHarmonic ? 1 : 0;
 
         // 5. Sum Upper Manual & Percussion
+        const float targetPercThird = params.percussion.thirdHarmonic ? 1.0f : 0.0f;
+        percThirdMixSmooth_ += (targetPercThird - percThirdMixSmooth_) * paramSmoothCoeff_;
+
         float upperSum = 0.0f;
         float percSum  = 0.0f;
         const auto& upperKeys = keyMatrix_.getUpperKeys();
@@ -246,11 +291,15 @@ public:
                 upperSum += wheels[static_cast<size_t>(wheelMap[static_cast<size_t>(db)])] * g * c;
             }
 
-            if (percEnv > 0.0f && key.isDown)
+            // Gate percussion smoothly by the 8' contact envelope (never hard-cut on key.isDown release!)
+            const float c8 = key.contacts[2].level;
+            if (percEnv > 0.0f && c8 > 0.0f)
             {
-                const int pw = table_.percussionWheelIndex[static_cast<size_t>(k)][static_cast<size_t>(percTapIdx)];
-                // Gate percussion via 8' contact closure for natural attack alignment
-                percSum += wheels[static_cast<size_t>(pw)] * key.contacts[2].level;
+                const int pw2 = table_.percussionWheelIndex[static_cast<size_t>(k)][0];
+                const int pw3 = table_.percussionWheelIndex[static_cast<size_t>(k)][1];
+                const float percWave = wheels[static_cast<size_t>(pw2)] * (1.0f - percThirdMixSmooth_)
+                                     + wheels[static_cast<size_t>(pw3)] * percThirdMixSmooth_;
+                percSum += percWave * c8;
             }
         }
         upperSum *= upperPercAtten;
@@ -277,8 +326,8 @@ public:
 
         // 7. Sum 25-Note Pedalboard (16' and 8' with complex pedal richness)
         float pedalSum = 0.0f;
-        const float ped16 = drawbarValueToGain(params.pedalDrawbars[0]);
-        const float ped8  = drawbarValueToGain(params.pedalDrawbars[1]);
+        const float ped16 = pedalGainsSmooth_[0];
+        const float ped8  = pedalGainsSmooth_[1];
         if (ped16 > 0.0f || ped8 > 0.0f)
         {
             const auto& pedalKeys = keyMatrix_.getPedalKeys();
@@ -344,17 +393,11 @@ public:
         percSum  *= kBusScale * 1.35f;
         pedalSum *= kBusScale * 1.15f;
 
-        // Route Upper/Lower independently to Scanner V/C or Dry Bypass (authentic B-3 routing)
+        // Route Upper/Lower independently to Scanner V/C or Dry Bypass with click-free crossfade
         SampleOutput out;
-        if (params.upperVibratoOn)
-            out.toVibrato += upperSum + clickSample * 0.65f;
-        else
-            out.dryBypass += upperSum + clickSample * 0.65f;
-
-        if (params.lowerVibratoOn)
-            out.toVibrato += lowerSum;
-        else
-            out.dryBypass += lowerSum;
+        const float upperWithClick = upperSum + clickSample * 0.65f;
+        out.toVibrato += upperWithClick * upperVibMixSmooth_ + lowerSum * lowerVibMixSmooth_;
+        out.dryBypass += upperWithClick * (1.0f - upperVibMixSmooth_) + lowerSum * (1.0f - lowerVibMixSmooth_);
 
         // Percussion, Pedals, and generator floor bypass the scanner (just like the real B-3)
         out.dryBypass += percSum + pedalSum + generatorFloor + clickSample * 0.35f;
@@ -381,9 +424,20 @@ private:
     std::array<double, kNumTonewheels> phaseInc_ {};
 
     int activeModelIndex_ = 1;
-    float calSmoothCoeff_ = 0.001f;
+    float calSmoothCoeff_   = 0.001f;
+    float paramSmoothCoeff_ = 0.003f;
+    bool  paramsInitialized_ = false;
     std::array<float, kNumTonewheels> wheelCalibration_ {};
     std::array<float, kNumTonewheels> targetCalibration_ {};
+
+    std::array<float, kNumDrawbars>      upperGainsSmooth_ {};
+    std::array<float, kNumDrawbars>      lowerGainsSmooth_ {};
+    std::array<float, kNumPedalDrawbars> pedalGainsSmooth_ {};
+    float upperPercAttenSmooth_ = 1.0f;
+    float upperVibMixSmooth_    = 1.0f;
+    float lowerVibMixSmooth_    = 0.0f;
+    float percThirdMixSmooth_   = 0.0f;
+    float leakageSmooth_        = 0.25f;
 
     float idleGateGain_    = 0.0f;
     float idleAttackStep_  = 0.05f;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GreenOnions VERSION 1.0.0 LANGUAGES C CXX)
+project(GreenOnions VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,7 +35,14 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
+set(SFAL_ICON_BIG   "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/exported/png/green_onions_1024.png")
+set(SFAL_ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/exported/png/green_onions_128.png")
+if(EXISTS "${SFAL_ICON_BIG}" AND EXISTS "${SFAL_ICON_SMALL}")
+    set(SFAL_ICON_ARGS ICON_BIG "${SFAL_ICON_BIG}" ICON_SMALL "${SFAL_ICON_SMALL}")
+endif()
+
 juce_add_plugin(GreenOnions
+    VERSION                     2.0.0
     COMPANY_NAME                "Signal Forge Audio Labs"
     COMPANY_WEBSITE             "https://signalforgeaudio.com"
     BUNDLE_ID                   "com.signalforgeaudio.greenonions"
@@ -50,6 +57,7 @@ juce_add_plugin(GreenOnions
     PLUGIN_NAME                 "Green Onions"
     PRODUCT_NAME                "Green Onions"
     FORMATS                     ${GREEN_ONIONS_FORMATS}
+    ${SFAL_ICON_ARGS}
 )
 
 target_sources(GreenOnions
@@ -134,3 +142,15 @@ add_executable(GreenOnionsDspTests Tests/DspTests.cpp)
 target_include_directories(GreenOnionsDspTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 target_compile_features(GreenOnionsDspTests PRIVATE cxx_std_20)
 add_test(NAME DspTests COMMAND GreenOnionsDspTests)
+
+# Headless JUCE AudioProcessor RT-Safety, Multi-SR, Variable-Block & Anti-Click Stress Test
+add_executable(GreenOnionsProcessorStressTests Tests/ProcessorStressTests.cpp)
+target_link_libraries(GreenOnionsProcessorStressTests
+    PRIVATE
+        GreenOnions
+        juce::juce_audio_utils
+        juce::juce_dsp
+)
+target_include_directories(GreenOnionsProcessorStressTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+target_compile_features(GreenOnionsProcessorStressTests PRIVATE cxx_std_20)
+add_test(NAME ProcessorStressTests COMMAND GreenOnionsProcessorStressTests)

@@ -23,7 +23,7 @@ GreenOnionsAudioProcessor::GreenOnionsAudioProcessor()
     lowerPresetKeyParam_ = apvts_.getRawParameterValue(Params::kLowerPresetKey);
 
     // 9 Classic Hammond B-3 Reverse-Color Preset Key Registrations (C#..A)
-    upperPresetSlots_ = {{
+    constexpr std::array<std::array<float, 9>, 9> kDefaultUpperSlots = {{
         { 8, 8, 8, 0, 0, 0, 0, 0, 0 }, // C# (1): Jimmy Smith Jazz 888
         { 8, 8, 8, 8, 0, 0, 0, 0, 0 }, // D  (2): Green Onions
         { 8, 0, 8, 8, 0, 0, 0, 0, 8 }, // D# (3): Whiter Shade
@@ -34,7 +34,7 @@ GreenOnionsAudioProcessor::GreenOnionsAudioProcessor()
         { 8, 4, 8, 8, 4, 8, 4, 4, 8 }, // G# (8): Bright Cathedral
         { 8, 0, 4, 0, 2, 0, 1, 0, 0 }  // A  (9): Soft Flute
     }};
-    lowerPresetSlots_ = {{
+    constexpr std::array<std::array<float, 9>, 9> kDefaultLowerSlots = {{
         { 0, 0, 8, 3, 8, 0, 0, 0, 0 }, // C# (1): Jazz Comp
         { 0, 0, 8, 8, 8, 0, 0, 0, 0 }, // D  (2): Soul Comp
         { 8, 0, 8, 0, 0, 0, 0, 0, 0 }, // D# (3): Mellow 16'+8'
@@ -45,6 +45,14 @@ GreenOnionsAudioProcessor::GreenOnionsAudioProcessor()
         { 8, 6, 8, 6, 6, 4, 4, 4, 4 }, // G# (8): Cathedral Accomp
         { 0, 0, 4, 4, 2, 0, 0, 0, 0 }  // A  (9): Whisper Comp
     }};
+    for (size_t s = 0; s < 9; ++s)
+    {
+        for (size_t d = 0; d < 9; ++d)
+        {
+            upperPresetSlots_[s][d].store(kDefaultUpperSlots[s][d], std::memory_order_relaxed);
+            lowerPresetSlots_[s][d].store(kDefaultLowerSlots[s][d], std::memory_order_relaxed);
+        }
+    }
 
     percOnParam_      = apvts_.getRawParameterValue(Params::kPercOn);
     percSoftParam_    = apvts_.getRawParameterValue(Params::kPercSoft);
@@ -106,7 +114,39 @@ void GreenOnionsAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPe
     ampMicDelayBuf_.fill(0.0f);
     ampMicDelayWrite_ = 0;
 
-    uiMidiCollector_.reset(sampleRate);
+    // Initialize anti-click parameter smoothers (10-15 ms ramps)
+    masterGainSmooth_.reset(currentSampleRate_, 0.010);
+    masterGainSmooth_.setCurrentAndTargetValue(masterGainParam_ ? masterGainParam_->load() : 0.85f);
+
+    const bool mOnInit = marshallOnParam_ && (marshallOnParam_->load() >= 0.5f);
+    const float mMixInit = marshallMixParam_ ? marshallMixParam_->load() : 0.5f;
+    marshallMixSmooth_.reset(currentSampleRate_, 0.010);
+    marshallMixSmooth_.setCurrentAndTargetValue(mOnInit ? mMixInit : 0.0f);
+
+    const bool lesOnInit = !leslieOnParam_ || (leslieOnParam_->load() >= 0.5f);
+    leslieMicWetSmooth_.reset(currentSampleRate_, 0.010);
+    leslieMicWetSmooth_.setCurrentAndTargetValue(lesOnInit ? 1.0f : 0.0f);
+
+    sm57GainLSmooth_.reset(currentSampleRate_, 0.012);
+    sm57GainRSmooth_.reset(currentSampleRate_, 0.012);
+    c414GainLSmooth_.reset(currentSampleRate_, 0.012);
+    c414GainRSmooth_.reset(currentSampleRate_, 0.012);
+    sm57GainLSmooth_.setCurrentAndTargetValue(0.5f);
+    sm57GainRSmooth_.setCurrentAndTargetValue(0.5f);
+    c414GainLSmooth_.setCurrentAndTargetValue(0.5f);
+    c414GainRSmooth_.setCurrentAndTargetValue(0.5f);
+
+    sm57DelaySmooth_.reset(currentSampleRate_, 0.015);
+    c414DelaySmooth_.reset(currentSampleRate_, 0.015);
+    sm57DelaySmooth_.setCurrentAndTargetValue(static_cast<float>(0.001 * currentSampleRate_));
+    c414DelaySmooth_.setCurrentAndTargetValue(static_cast<float>(0.003 * currentSampleRate_));
+
+    // 1st-order ~7 Hz output DC blocker
+    dcOutCoeff_ = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 7.0f / static_cast<float>(currentSampleRate_));
+    dcOutL_     = 0.0f;
+    dcOutR_     = 0.0f;
+
+    uiMidiCollector_.reset(currentSampleRate_);
     sustainWasDown_ = false;
 }
 
@@ -117,6 +157,15 @@ void GreenOnionsAudioProcessor::releaseResources()
     preampSwell_.reset();
     springReverb_.reset();
     leslie122_.reset();
+    micEqL_.reset();
+    micEqR_.reset();
+    marshallAmp_.reset();
+    ampMicSm57_.reset();
+    ampMicC414_.reset();
+    ampMicDelayBuf_.fill(0.0f);
+    ampMicDelayWrite_ = 0;
+    dcOutL_ = 0.0f;
+    dcOutR_ = 0.0f;
 }
 
 bool GreenOnionsAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -161,7 +210,7 @@ void GreenOnionsAudioProcessor::saveManualPresetSlot(bool isUpper, int keyIndex)
     const auto& src = isUpper ? (useB ? upperBDbParams_ : upperDbParams_)
                               : (useB ? lowerBDbParams_ : lowerDbParams_);
     for (size_t i = 0; i < 9; ++i)
-        dst[i] = src[i]->load();
+        dst[i].store(src[i]->load(), std::memory_order_relaxed);
 }
 
 void GreenOnionsAudioProcessor::recallManualPresetSlot(bool isUpper, int keyIndex)
@@ -171,7 +220,7 @@ void GreenOnionsAudioProcessor::recallManualPresetSlot(bool isUpper, int keyInde
                               : lowerPresetSlots_[static_cast<size_t>(keyIndex - 1)];
     const auto& ids = isUpper ? Params::kUpperDrawbarIds : Params::kLowerDrawbarIds;
     for (size_t i = 0; i < 9; ++i)
-        setParamNormalizedFromAudioThread(ids[i], src[i]);
+        setParamNormalizedFromAudioThread(ids[i], src[i].load(std::memory_order_relaxed));
 }
 
 void GreenOnionsAudioProcessor::setParamNormalizedFromAudioThread(const char* paramId, float plainValue)
@@ -422,18 +471,42 @@ void GreenOnionsAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
     const float sm57DistNorm = juce::jlimit(0.0f, 1.0f, (sm57Feet - 0.3f) / 2.7f);
     const float c414DistNorm = juce::jlimit(0.0f, 1.0f, (c414Feet - 0.3f) / 2.7f);
 
-    const int sm57DelaySamp = juce::jlimit(1, 1000, static_cast<int>(std::round((sm57Feet * 0.3048 / 343.0) * currentSampleRate_)));
-    const int c414DelaySamp = juce::jlimit(1, 1000, static_cast<int>(std::round((c414Feet * 0.3048 / 343.0) * currentSampleRate_)));
+    const float sm57DelayTarget = juce::jlimit(1.0f, static_cast<float>(kAmpDelaySize - 2),
+        static_cast<float>((sm57Feet * 0.3048 / 343.0) * currentSampleRate_));
+    const float c414DelayTarget = juce::jlimit(1.0f, static_cast<float>(kAmpDelaySize - 2),
+        static_cast<float>((c414Feet * 0.3048 / 343.0) * currentSampleRate_));
 
     // Stereo pan from horizontal stage offset relative to Bluesbreaker cabinet center (-1..+1)
     const float sm57Pan = juce::jlimit(-0.85f, 0.85f, (sm57X - kAmpCenterX) * 5.0f);
     const float c414Pan = juce::jlimit(-0.85f, 0.85f, (c414X - kAmpCenterX) * 5.0f);
     const float sm57Att = 1.0f / (1.0f + 0.08f * sm57Feet);
     const float c414Att = 1.0f / (1.0f + 0.08f * c414Feet);
-    const float sm57GainL = (0.55f - 0.35f * sm57Pan) * sm57Att;
-    const float sm57GainR = (0.55f + 0.35f * sm57Pan) * sm57Att;
-    const float c414GainL = (0.55f - 0.35f * c414Pan) * c414Att;
-    const float c414GainR = (0.55f + 0.35f * c414Pan) * c414Att;
+    const float sm57GainLTarget = (0.55f - 0.35f * sm57Pan) * sm57Att;
+    const float sm57GainRTarget = (0.55f + 0.35f * sm57Pan) * sm57Att;
+    const float c414GainLTarget = (0.55f - 0.35f * c414Pan) * c414Att;
+    const float c414GainRTarget = (0.55f + 0.35f * c414Pan) * c414Att;
+
+    // Update anti-click SmoothedValue targets once per block
+    masterGainSmooth_.setTargetValue(masterGain);
+    marshallMixSmooth_.setTargetValue(marshallOn ? marshallMix : 0.0f);
+    leslieMicWetSmooth_.setTargetValue(leslieParams.enabled ? 1.0f : 0.0f);
+    sm57GainLSmooth_.setTargetValue(sm57GainLTarget);
+    sm57GainRSmooth_.setTargetValue(sm57GainRTarget);
+    c414GainLSmooth_.setTargetValue(c414GainLTarget);
+    c414GainRSmooth_.setTargetValue(c414GainRTarget);
+    sm57DelaySmooth_.setTargetValue(sm57DelayTarget);
+    c414DelaySmooth_.setTargetValue(c414DelayTarget);
+
+    auto readAmpDelayLinear = [this](float delaySamples) noexcept -> float
+    {
+        const float readPos = static_cast<float>(ampMicDelayWrite_) - delaySamples;
+        int i0 = static_cast<int>(std::floor(readPos));
+        const float frac = readPos - static_cast<float>(i0);
+        i0 &= kAmpDelayMask;
+        const int i1 = (i0 + 1) & kAmpDelayMask;
+        return ampMicDelayBuf_[static_cast<size_t>(i0)] * (1.0f - frac)
+             + ampMicDelayBuf_[static_cast<size_t>(i1)] * frac;
+    };
 
     auto* outL = buffer.getWritePointer(0);
     auto* outR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
@@ -465,42 +538,61 @@ void GreenOnionsAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
         // 4. Accutronics 3-Spring Reverb Tank (Pre-Leslie!)
         const float reverbOut = springReverb_.processSample(preampOut, reverbMix, reverbDecay);
 
-        // 5. Leslie 122 Rotary Speaker (800Hz LR4 Crossover + Dual Rotor Doppler/AM)
+        // 5. Leslie 122 Rotary Speaker (800Hz LR4 Crossover + Dual Rotor Doppler/AM, de-clicked bypass)
         const auto leslieOut = leslie122_.processSample(reverbOut, leslieParams);
 
         // 6. Independent Distance-Coupled Studio Mic Modeling (U47 / C414 / R-121 / SM57)
-        float leslieL = leslieParams.enabled ? micEqL_.processSample(leslieOut.left,  micTypeL, micDistL) : leslieOut.left;
-        float leslieR = leslieParams.enabled ? micEqR_.processSample(leslieOut.right, micTypeR, micDistR) : leslieOut.right;
+        const float micWet = leslieMicWetSmooth_.getNextValue();
+        const float eqL = micEqL_.processSample(leslieOut.left,  micTypeL, micDistL);
+        const float eqR = micEqR_.processSample(leslieOut.right, micTypeR, micDistR);
+        const float leslieL = leslieOut.left  * (1.0f - micWet) + eqL * micWet;
+        const float leslieR = leslieOut.right * (1.0f - micWet) + eqR * micWet;
 
-        // 7. Parallel Marshall 1962 "Bluesbreaker" 2x12 Combo Path
+        // 7. Parallel Marshall 1962 "Bluesbreaker" 2x12 Combo Path (click-free 10ms engage/disengage ramp)
         //    Live movable dual-mic stereo capture: Shure SM57 + AKG C414
+        const float curMarshallMix = marshallMixSmooth_.getNextValue();
+        const float sm57GainL      = sm57GainLSmooth_.getNextValue();
+        const float sm57GainR      = sm57GainRSmooth_.getNextValue();
+        const float c414GainL      = c414GainLSmooth_.getNextValue();
+        const float c414GainR      = c414GainRSmooth_.getNextValue();
+        const float sm57Del        = sm57DelaySmooth_.getNextValue();
+        const float c414Del        = c414DelaySmooth_.getNextValue();
+
         float L = leslieL;
         float R = leslieR;
-        if (marshallOn)
+        if (marshallOn || curMarshallMix > 1e-5f)
         {
             const float marshallMono = marshallAmp_.processSample(preampOut, marshallGain, marshallTone);
 
-            // Push into acoustic arrival-time delay buffer
+            // Push into acoustic arrival-time delay buffer with fractional linear interpolation
             ampMicDelayBuf_[static_cast<size_t>(ampMicDelayWrite_)] = marshallMono;
-            const int sm57Read = (ampMicDelayWrite_ - sm57DelaySamp) & 1023;
-            const int c414Read = (ampMicDelayWrite_ - c414DelaySamp) & 1023;
-            ampMicDelayWrite_ = (ampMicDelayWrite_ + 1) & 1023;
+            const float sm57Delayed = readAmpDelayLinear(sm57Del);
+            const float c414Delayed = readAmpDelayLinear(c414Del);
+            ampMicDelayWrite_ = (ampMicDelayWrite_ + 1) & kAmpDelayMask;
 
             // Apply capsule EQ curves + live distance-coupled proximity effect
-            const float sm57Sig = ampMicSm57_.processSample(ampMicDelayBuf_[static_cast<size_t>(sm57Read)], 3, sm57DistNorm);
-            const float c414Sig = ampMicC414_.processSample(ampMicDelayBuf_[static_cast<size_t>(c414Read)], 1, c414DistNorm);
+            const float sm57Sig = ampMicSm57_.processSample(sm57Delayed, 3, sm57DistNorm);
+            const float c414Sig = ampMicC414_.processSample(c414Delayed, 1, c414DistNorm);
 
             // Live stereo amp mixer matrix driven by stage mic positions
             const float ampOutL = sm57Sig * sm57GainL + c414Sig * c414GainL;
             const float ampOutR = sm57Sig * sm57GainR + c414Sig * c414GainR;
 
-            const float leslieWet = 1.0f - (marshallMix * 0.45f); // Preserve stereo Leslie swirl
-            const float ampGain   = marshallMix * 1.15f;
+            const float leslieWet = 1.0f - (curMarshallMix * 0.45f); // Preserve stereo Leslie swirl
+            const float ampGain   = curMarshallMix * 1.15f;
             L = leslieL * leslieWet + ampOutL * ampGain;
             R = leslieR * leslieWet + ampOutR * ampGain;
         }
-        L *= masterGain;
-        R *= masterGain;
+
+        const float curMasterGain = masterGainSmooth_.getNextValue();
+        L *= curMasterGain;
+        R *= curMasterGain;
+
+        // 8. Output Stage 1st-Order ~7 Hz DC Blocker (zero DC offset accumulation)
+        dcOutL_ += (L - dcOutL_) * dcOutCoeff_;
+        dcOutR_ += (R - dcOutR_) * dcOutCoeff_;
+        L -= dcOutL_;
+        R -= dcOutR_;
 
         if (outR != nullptr)
         {
@@ -658,11 +750,11 @@ void GreenOnionsAudioProcessor::appendPresetSlotsToXml(juce::XmlElement& parentX
 {
     auto* slotsRoot = parentXml.createNewChildElement("CUSTOM_PRESET_SLOTS");
 
-    auto encodeRegistration = [](const std::array<float, 9>& reg) -> juce::String
+    auto encodeRegistration = [](const std::array<std::atomic<float>, 9>& reg) -> juce::String
     {
         juce::String str;
         for (size_t d = 0; d < 9; ++d)
-            str += juce::String(juce::jlimit(0, 8, static_cast<int>(std::round(reg[d]))));
+            str += juce::String(juce::jlimit(0, 8, static_cast<int>(std::round(reg[d].load(std::memory_order_relaxed)))));
         return str;
     };
 
@@ -685,14 +777,14 @@ void GreenOnionsAudioProcessor::restorePresetSlotsFromXml(const juce::XmlElement
     if (slotsRoot == nullptr)
         return; // Keep seeded defaults if loading an older session/preset
 
-    auto decodeRegistration = [](const juce::String& str, std::array<float, 9>& dest)
+    auto decodeRegistration = [](const juce::String& str, std::array<std::atomic<float>, 9>& dest)
     {
         if (str.length() < 9)
             return;
         for (int d = 0; d < 9; ++d)
         {
             const int val = str.substring(d, d + 1).getIntValue();
-            dest[static_cast<size_t>(d)] = static_cast<float>(juce::jlimit(0, 8, val));
+            dest[static_cast<size_t>(d)].store(static_cast<float>(juce::jlimit(0, 8, val)), std::memory_order_relaxed);
         }
     };
 

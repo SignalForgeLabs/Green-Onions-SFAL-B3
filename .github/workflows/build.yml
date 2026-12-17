@@ -40,7 +40,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
           else
-            VERSION="1.0.0"
+            VERSION="2.0.0"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -149,7 +149,7 @@ jobs:
                    --install-location / \
                    pkg-work/components/uninstaller.pkg
 
-          sed "s/version=\"1.0.0\"/version=\"${VERSION}\"/g" Installers/macOS/distribution.xml > pkg-work/distribution.xml
+          sed -E "s/version=\"[0-9.]+\"/version=\"${VERSION}\"/g" Installers/macOS/distribution.xml > pkg-work/distribution.xml
 
           productbuild --distribution pkg-work/distribution.xml \
                        --package-path pkg-work/components \
@@ -165,17 +165,23 @@ jobs:
           VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p dist-installer
 
-          # 1. Build Debian/Ubuntu/Mint .deb package (installs Standalone in /usr/bin, VST3, desktop entries, and uninstaller)
+          # 1. Build Debian/Ubuntu/Mint .deb package (installs Standalone in /usr/bin, VST3, desktop entries, icons, and uninstaller)
           DEB_ROOT="deb-work/green-onions_${VERSION}_amd64"
           mkdir -p "${DEB_ROOT}/DEBIAN"
           mkdir -p "${DEB_ROOT}/usr/bin"
           mkdir -p "${DEB_ROOT}/usr/lib/vst3"
           mkdir -p "${DEB_ROOT}/usr/share/applications"
+          mkdir -p "${DEB_ROOT}/usr/share/icons/hicolor/512x512/apps"
+          mkdir -p "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps"
+          mkdir -p "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps"
 
           install -m 755 "build/GreenOnions_artefacts/Release/Standalone/Green Onions" "${DEB_ROOT}/usr/bin/green-onions"
           install -m 755 "Installers/Linux/uninstall.sh" "${DEB_ROOT}/usr/bin/green-onions-uninstall"
           cp -r "build/GreenOnions_artefacts/Release/VST3/Green Onions.vst3" "${DEB_ROOT}/usr/lib/vst3/"
           install -m 644 "Installers/Linux/green-onions.desktop" "${DEB_ROOT}/usr/share/applications/green-onions.desktop"
+          install -m 644 "assets/icons/exported/png/green_onions_512.png" "${DEB_ROOT}/usr/share/icons/hicolor/512x512/apps/green_onions.png"
+          install -m 644 "assets/icons/exported/png/green_onions_128.png" "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps/green_onions.png"
+          install -m 644 "assets/Green Onions.svg" "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/green_onions.svg"
 
           cat > "${DEB_ROOT}/usr/share/applications/green-onions-uninstall.desktop" <<'EOF'
           [Desktop Entry]
@@ -191,6 +197,9 @@ jobs:
           cat > "${DEB_ROOT}/DEBIAN/postinst" <<'EOF'
           #!/bin/sh
           set -e
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+              gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+          fi
           if command -v update-desktop-database >/dev/null 2>&1; then
               update-desktop-database /usr/share/applications || true
           fi
@@ -213,13 +222,16 @@ jobs:
 
           dpkg-deb --build --root-owner-group "${DEB_ROOT}" "dist-installer/Green-Onions-${VERSION}-Linux-x86_64.deb"
 
-          # 2. Build distro-agnostic Linux installer archive (install.sh + uninstall.sh + binaries)
+          # 2. Build distro-agnostic Linux installer archive (install.sh + uninstall.sh + icons + binaries)
           TAR_ROOT="tar-work/Green-Onions-${VERSION}-Linux-x86_64-Installer"
           mkdir -p "${TAR_ROOT}"
           cp "build/GreenOnions_artefacts/Release/Standalone/Green Onions" "${TAR_ROOT}/"
           cp -r "build/GreenOnions_artefacts/Release/VST3/Green Onions.vst3" "${TAR_ROOT}/"
           install -m 755 "Installers/Linux/install.sh" "${TAR_ROOT}/install.sh"
           install -m 755 "Installers/Linux/uninstall.sh" "${TAR_ROOT}/uninstall.sh"
+          cp "assets/icons/exported/png/green_onions_512.png" "${TAR_ROOT}/"
+          cp "assets/icons/exported/png/green_onions_128.png" "${TAR_ROOT}/"
+          cp "assets/Green Onions.svg" "${TAR_ROOT}/"
           cp "GREEN_ONIONS_OVERVIEW.txt" "${TAR_ROOT}/"
           tar -czf "dist-installer/Green-Onions-${VERSION}-Linux-x86_64-Installer.tar.gz" -C tar-work "Green-Onions-${VERSION}-Linux-x86_64-Installer"
 

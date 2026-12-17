@@ -112,9 +112,9 @@ private:
     std::atomic<float>* upperPresetKeyParam_ = nullptr;
     std::atomic<float>* lowerPresetKeyParam_ = nullptr;
 
-    // 9 instant-recall reverse-color preset slots (C#..A) per manual
-    std::array<std::array<float, 9>, 9> upperPresetSlots_ {};
-    std::array<std::array<float, 9>, 9> lowerPresetSlots_ {};
+    // 9 instant-recall reverse-color preset slots (C#..A) per manual (lock-free atomics for audio/UI safety)
+    std::array<std::array<std::atomic<float>, 9>, 9> upperPresetSlots_ {};
+    std::array<std::array<std::atomic<float>, 9>, 9> lowerPresetSlots_ {};
 
     std::atomic<float>* percOnParam_      = nullptr;
     std::atomic<float>* percSoftParam_    = nullptr;
@@ -170,9 +170,27 @@ private:
     DSP::LeslieMicChannelEQ   ampMicC414_; // AKG C414  @ 3' in front of Bluesbreaker 2x12
 
     // Acoustic time-of-arrival delay line for Bluesbreaker SM57 & C414 movable stereo mic matrix
-    std::array<float, 1024> ampMicDelayBuf_ {};
+    static constexpr int kAmpDelaySize = 2048;
+    static constexpr int kAmpDelayMask = kAmpDelaySize - 1;
+    std::array<float, kAmpDelaySize> ampMicDelayBuf_ {};
     int ampMicDelayWrite_ = 0;
     double currentSampleRate_ = 44100.0;
+
+    // Anti-click JUCE SmoothedValues for output gain, parallel amp bypass/mix, & movable mic matrix
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> masterGainSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> marshallMixSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> leslieMicWetSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sm57GainLSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sm57GainRSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> c414GainLSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> c414GainRSmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sm57DelaySmooth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> c414DelaySmooth_;
+
+    // Final output stage 1st-order ~7 Hz DC blocker (prevents any DC offset accumulation)
+    float dcOutCoeff_ = 0.001f;
+    float dcOutL_     = 0.0f;
+    float dcOutR_     = 0.0f;
 
     // UI Keyboard MIDI collector
     juce::MidiMessageCollector uiMidiCollector_;

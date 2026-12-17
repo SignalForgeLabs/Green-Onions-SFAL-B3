@@ -24,6 +24,13 @@ public:
         cabResCoeffs_     = makePeak(fs_, 115.0, 1.35, +3.2);
         cabRolloffCoeffs_ = makeLowPass(fs_, 5400.0, 0.85);
 
+        // Sample-rate invariant GZ34 rectifier sag (~12ms attack, ~160ms release),
+        // ~10ms parameter smoothing, and ~10Hz DC blocker after asymmetric KT66 saturation
+        sagAttackCoeff_  = 1.0f - std::exp(-1.0f / static_cast<float>(0.012 * fs_));
+        sagReleaseCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.160 * fs_));
+        smoothCoeff_     = 1.0f - std::exp(-1.0f / static_cast<float>(0.010 * fs_));
+        dcBlockCoeff_    = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 10.0f / static_cast<float>(fs_));
+
         reset();
     }
 
@@ -35,7 +42,11 @@ public:
         cabResState_     = {};
         cabRolloffState_ = {};
         sagEnvelope_     = 0.0f;
+        dcState_         = 0.0f;
+        driveSmooth_     = 0.5f;
+        toneSmooth_      = 0.5f;
         cachedTone_      = -1.0f;
+        initialized_     = false;
     }
 
     // monoIn: Pre-Leslie AO-28 preamp signal
@@ -43,10 +54,25 @@ public:
     // tone:   0.0 .. 1.0 (Marshall Presence / Treble)
     float processSample(float monoIn, float drive, float tone) noexcept
     {
-        const float d = (drive < 0.0f) ? 0.0f : (drive > 1.0f ? 1.0f : drive);
-        const float t = (tone  < 0.0f) ? 0.0f : (tone  > 1.0f ? 1.0f : tone);
+        const float targetD = (drive < 0.0f) ? 0.0f : (drive > 1.0f ? 1.0f : drive);
+        const float targetT = (tone  < 0.0f) ? 0.0f : (tone  > 1.0f ? 1.0f : tone);
 
-        if (std::abs(t - cachedTone_) > 0.005f)
+        if (!initialized_)
+        {
+            driveSmooth_ = targetD;
+            toneSmooth_  = targetT;
+            initialized_ = true;
+        }
+        else
+        {
+            driveSmooth_ += (targetD - driveSmooth_) * smoothCoeff_;
+            toneSmooth_  += (targetT - toneSmooth_)  * smoothCoeff_;
+        }
+
+        const float d = driveSmooth_;
+        const float t = toneSmooth_;
+
+        if (std::abs(t - cachedTone_) > 0.002f)
         {
             cachedTone_ = t;
             const double midDb  = 1.5 + static_cast<double>(t) * 4.5;  // +1.5 to +6.0 dB @ 850 Hz
@@ -63,16 +89,20 @@ public:
 
         // 2. GZ34 Rectifier Sag & Dual-Stage 12AX7 -> Asymmetric KT66 Saturation
         const float absIn    = std::abs(sig);
-        const float sagCoeff = (absIn > sagEnvelope_) ? 0.002f : 0.00015f;
+        const float sagCoeff = (absIn > sagEnvelope_) ? sagAttackCoeff_ : sagReleaseCoeff_;
         sagEnvelope_ += (absIn - sagEnvelope_) * sagCoeff;
 
         const float preGain = (1.6f + d * 11.5f) / (1.0f + sagEnvelope_ * 1.4f);
         const float stage1  = std::tanh(sig * preGain);
 
         // Asymmetric KT66 push-pull stage for singing harmonic sustain
-        const float stage2 = (stage1 >= 0.0f)
+        float stage2 = (stage1 >= 0.0f)
             ? std::tanh(stage1 * 1.45f)
             : std::tanh(stage1 * 1.15f) * 1.06f;
+
+        // 1st-order ~10 Hz DC blocker removes asymmetric clipping DC offset
+        dcState_ += (stage2 - dcState_) * dcBlockCoeff_;
+        stage2   -= dcState_;
 
         // 3. Open-Back 2x12 Celestion Alnico Cabinet Filter
         float cabOut = processBiquad(stage2, cabResCoeffs_,     cabResState_);
@@ -164,9 +194,17 @@ private:
         return c;
     }
 
-    double fs_         = 44100.0;
-    float  cachedTone_ = -1.0f;
-    float  sagEnvelope_ = 0.0f;
+    double fs_              = 44100.0;
+    float  cachedTone_      = -1.0f;
+    float  sagEnvelope_     = 0.0f;
+    float  sagAttackCoeff_  = 0.002f;
+    float  sagReleaseCoeff_ = 0.00015f;
+    float  smoothCoeff_     = 0.002f;
+    float  dcBlockCoeff_    = 0.0014f;
+    float  dcState_         = 0.0f;
+    float  driveSmooth_     = 0.5f;
+    float  toneSmooth_      = 0.5f;
+    bool   initialized_     = false;
 
     BiquadCoeffs inputHpCoeffs_ {}, midPushCoeffs_ {}, presenceCoeffs_ {}, cabResCoeffs_ {}, cabRolloffCoeffs_ {};
     BiquadState  inputHpState_  {}, midPushState_  {}, presenceState_  {}, cabResState_  {}, cabRolloffState_  {};

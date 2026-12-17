@@ -23,6 +23,8 @@ public:
         // Feedback damping LPF (~3.5 kHz) and output pickup LPF (~4.8 kHz)
         dampLpCoeff_ = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 3500.0f / static_cast<float>(sr_));
         outLpCoeff_  = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 4800.0f / static_cast<float>(sr_));
+        // ~12 ms zipper-free smoothing for mix and decay
+        smoothCoeff_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.012 * sr_));
 
         // 3 Accutronics-style spring delay lengths in milliseconds (mutually prime ratios)
         constexpr std::array<double, kNumSprings> kSpringMs = { 29.7, 37.1, 43.3 };
@@ -62,8 +64,11 @@ public:
 
     void reset() noexcept
     {
-        inHpState_  = 0.0f;
-        outLpState_ = 0.0f;
+        inHpState_   = 0.0f;
+        outLpState_  = 0.0f;
+        mixSmooth_   = 0.0f;
+        decaySmooth_ = 0.5f;
+        initialized_ = false;
         for (auto& s : springs_)
         {
             std::fill(s.delayBuf.begin(), s.delayBuf.end(), 0.0f);
@@ -81,7 +86,25 @@ public:
 
     float processSample(float input, float mix, float decay) noexcept
     {
-        if (mix <= 1e-4f)
+        if (springs_[0].delayBuf.empty() || postAp_.buf.empty())
+            return input;
+
+        const float clampedMix   = (mix   < 0.0f) ? 0.0f : (mix   > 1.0f ? 1.0f : mix);
+        const float clampedDecay = (decay < 0.0f) ? 0.0f : (decay > 1.0f ? 1.0f : decay);
+
+        if (!initialized_)
+        {
+            mixSmooth_   = clampedMix;
+            decaySmooth_ = clampedDecay;
+            initialized_ = true;
+        }
+        else
+        {
+            mixSmooth_   += (clampedMix   - mixSmooth_)   * smoothCoeff_;
+            decaySmooth_ += (clampedDecay - decaySmooth_) * smoothCoeff_;
+        }
+
+        if (mixSmooth_ <= 1e-5f && clampedMix <= 1e-5f)
             return input;
 
         // Input high-pass to emulate spring driver coil
@@ -89,8 +112,7 @@ public:
         const float driveIn = input - inHpState_;
 
         // Feedback gain mapped smoothly from decay [0..1] -> [0.35 .. 0.84]
-        const float clampedDecay = (decay < 0.0f) ? 0.0f : (decay > 1.0f ? 1.0f : decay);
-        const float fbGain = 0.35f + clampedDecay * 0.49f;
+        const float fbGain = 0.35f + decaySmooth_ * 0.49f;
 
         float wetSum = 0.0f;
         for (int s = 0; s < kNumSprings; ++s)
@@ -122,7 +144,7 @@ public:
         outLpState_ += (wet - outLpState_) * outLpCoeff_;
         wet = outLpState_;
 
-        const float m = (mix < 0.0f) ? 0.0f : (mix > 1.0f ? 1.0f : mix);
+        const float m = mixSmooth_;
         return input * (1.0f - m * 0.35f) + wet * (m * 0.85f);
     }
 
@@ -156,8 +178,12 @@ private:
     float  inHpCoeff_   = 0.02f;
     float  dampLpCoeff_ = 0.35f;
     float  outLpCoeff_  = 0.45f;
+    float  smoothCoeff_ = 0.002f;
     float  inHpState_   = 0.0f;
     float  outLpState_  = 0.0f;
+    float  mixSmooth_   = 0.0f;
+    float  decaySmooth_ = 0.5f;
+    bool   initialized_ = false;
 
     std::array<SpringLine, kNumSprings> springs_ {};
     AllPass postAp_ {};
