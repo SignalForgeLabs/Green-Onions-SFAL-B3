@@ -42,17 +42,21 @@ fi
 echo "[5/5] Creating desktop & menu launchers -> ${APP_DIR}/"
 cat > "${APP_DIR}/green-onions.desktop" <<EOF
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Green Onions
 Comment=Tonewheel Organ Synthesizer
 Exec=${BIN_DIR}/green-onions
 Icon=green_onions
 Terminal=false
+StartupNotify=true
+StartupWMClass=Green Onions
 Categories=AudioVideo;Audio;Music;Synthesizer;
 EOF
 
 cat > "${APP_DIR}/green-onions-uninstall.desktop" <<EOF
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Uninstall Green Onions
 Comment=Remove Green Onions Standalone and VST3 Plugin
@@ -64,10 +68,15 @@ EOF
 
 chmod +x "${APP_DIR}/green-onions.desktop" "${APP_DIR}/green-onions-uninstall.desktop"
 
-# Also place a Desktop shortcut if ~/Desktop exists
+# Also place Desktop shortcuts for both Launcher and Uninstaller if ~/Desktop exists
 if [ -d "${HOME}/Desktop" ]; then
     cp "${APP_DIR}/green-onions.desktop" "${HOME}/Desktop/Green Onions.desktop"
-    chmod +x "${HOME}/Desktop/Green Onions.desktop"
+    cp "${APP_DIR}/green-onions-uninstall.desktop" "${HOME}/Desktop/Uninstall Green Onions.desktop"
+    chmod +x "${HOME}/Desktop/Green Onions.desktop" "${HOME}/Desktop/Uninstall Green Onions.desktop"
+    if command -v gio >/dev/null 2>&1; then
+        gio set "${HOME}/Desktop/Green Onions.desktop" metadata::trusted true 2>/dev/null || true
+        gio set "${HOME}/Desktop/Uninstall Green Onions.desktop" metadata::trusted true 2>/dev/null || true
+    fi
 fi
 
 # Refresh desktop application menu database immediately

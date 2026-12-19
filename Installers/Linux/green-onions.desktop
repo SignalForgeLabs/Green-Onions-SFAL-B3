@@ -1,9 +1,12 @@
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Green Onions
 Comment=Tonewheel Organ Synthesizer
 Exec=/usr/bin/green-onions
 Icon=green_onions
 Terminal=false
+StartupNotify=true
+StartupWMClass=Green Onions
 Categories=AudioVideo;Audio;Music;Synthesizer;
 Keywords=Hammond;B3;Organ;Leslie;Synth;VST3;

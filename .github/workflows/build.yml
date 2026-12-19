@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - name: Linux-x86_64
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             cmake_args: -G Ninja -DCMAKE_BUILD_TYPE=Release
             artifact_name: Green-Onions-Installer-Linux-x86_64
           - name: Windows-x64

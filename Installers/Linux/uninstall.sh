@@ -11,6 +11,7 @@ rm -rf "${HOME}/.vst3/Green Onions.vst3"
 rm -f  "${HOME}/.local/share/applications/green-onions.desktop"
 rm -f  "${HOME}/.local/share/applications/green-onions-uninstall.desktop"
 rm -f  "${HOME}/Desktop/Green Onions.desktop"
+rm -f  "${HOME}/Desktop/Uninstall Green Onions.desktop"
 rm -f  "${HOME}/.local/bin/green-onions-uninstall"
 rm -f  "${HOME}/.local/share/icons/hicolor/512x512/apps/green_onions.png"
 rm -f  "${HOME}/.local/share/icons/hicolor/128x128/apps/green_onions.png"
@@ -36,3 +37,6 @@ fi
 
 echo ""
 echo "Green Onions has been completely uninstalled."
+if [ -t 0 ]; then
+    read -rp "Press Enter to close..." _ || true
+fi
